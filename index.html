@@ -86,6 +86,7 @@ label.row{display:flex;gap:10px;align-items:center;margin:8px 0}
   <h3>Address to register with both</h3>
   <p><code id="addr"></code></p>
   <p><button class="plain" id="close">Close</button></p>
+  <p class="state" id="ver"></p>
 </dialog>
 <script>
 // Some Android phones report a bigger screen than the installed app really gets, which pushed the buttons off the bottom.
@@ -106,6 +107,7 @@ if (window.visualViewport) visualViewport.addEventListener("resize", fit);
 // Not secret: these only identify the app. Fill in to skip typing them on each device.
 const DROPBOX_APP_KEY = "6hvqfcxw2cbjao0", GOOGLE_CLIENT_ID = "536537876203-uoi25omtb891ns3b7hn43nhb19k5i42c.apps.googleusercontent.com";
 // Google blocks photo uploads from web pages, so this small script passes them on (see helper/Code.gs).
+const VERSION = 9; // goes up with every change, so phones holding an old copy can tell
 const HELPER = "https://script.google.com/macros/s/AKfycbxhrF2vkT5cC_7ZGgmqJ5HeQ_BKNz80tZ6w_4KXpKJNxxp4n-O5PuYXrXK5Q1H_WLjrsQ/exec";
 const ROOT = "/MyStuff/Photos SORTED", ANSWERS = "/Apps/Frame Picker/answers.json", ALBUM = "Frame";
 const SKIP = ["whatsapp - check", "no date - check"];
@@ -619,8 +621,20 @@ addEventListener("keydown", e => {
 });
 addEventListener("online", send);
 
+/* Phones keep a copy of this page for a while, so check for a newer one on opening and on coming back to the app. */
+async function newer() {
+  if (location.search || location.hash) return;
+  try {
+    const t = await (await fetch(HERE, {cache: "reload", signal: AbortSignal.timeout(8000)})).text();
+    const v = Number(t.match(/const VERSION = (\d+)/)?.[1]);
+    if (v > VERSION && sessionStorage.getItem("fp_tried") !== String(v)) { sessionStorage.setItem("fp_tried", v); mem.set("book", book); location.reload(); }
+  } catch {}
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) newer(); });
+
 (async () => {
-  $("yes").disabled = $("no").disabled = true;
+  $("yes").disabled = $("no").disabled = true; $("ver").textContent = "Version " + VERSION;
+  newer();
   const q = new URLSearchParams(location.search), h = new URLSearchParams(location.hash.slice(1));
   if (location.search || location.hash) window.history.replaceState(null, "", HERE);
   let trouble = "";
