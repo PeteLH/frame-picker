@@ -369,7 +369,7 @@ function status() {
   if (gBlocked && wait) t += ". " + gBlocked;
   $("status").textContent = t;
   const fix = $("fix"); fix.hidden = true;
-  if (!mem.get("dbx")) { fix.hidden = false; fix.textContent = "Set up"; fix.onclick = openSetup; }
+  if (!mem.get("dbx")) { fix.hidden = false; fix.textContent = dbxKey() ? "Connect Dropbox" : "Set up"; fix.onclick = () => dbxKey() ? connectDropbox() : openSetup(); }
   else if (!gToken()) { fix.hidden = false; fix.textContent = "Connect Google"; fix.onclick = () => gId() ? connectGoogle() : openSetup(); }
   else if (gBlocked && wait) { fix.hidden = false; fix.textContent = "Try again"; fix.onclick = () => { gBlocked = ""; send(); }; }
 }
@@ -411,7 +411,7 @@ addEventListener("online", send);
   mem.set("gStateKey", null);
   if (h.get("error")) trouble = "Google sign-in: " + h.get("error");
   status();
-  if (!mem.get("dbx")) { say(trouble || "Connect Dropbox to start picking."); return openSetup(); }
+  if (!mem.get("dbx")) { say(trouble || "Connect Dropbox to start picking."); if (!dbxKey()) openSetup(); return; }
   if (trouble) $("status").textContent = trouble;
   try {
     await pull().catch(() => {});
