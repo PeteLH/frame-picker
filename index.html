@@ -43,6 +43,10 @@ dialog button.plain{background:var(--wall);color:var(--ink)}
 code{background:var(--wall);padding:3px 7px;border-radius:6px;word-break:break-all;user-select:all}
 label.row{display:flex;gap:10px;align-items:center;margin:8px 0}
 .state{color:var(--dim);font-size:14px;margin:6px 0}
+#zoom{position:fixed;inset:0;background:#000;z-index:5;touch-action:none;overflow:hidden;user-select:none}
+#zoom[hidden]{display:none}
+#zoom img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;will-change:transform;pointer-events:none}
+#zoom button{position:absolute;top:max(12px,env(safe-area-inset-top));right:14px;background:#000a;border:0;border-radius:12px;height:46px;padding:0 18px;font-weight:600}
 @media (prefers-reduced-motion:reduce){.card{transition:none!important}}
 </style>
 </head>
@@ -56,6 +60,7 @@ label.row{display:flex;gap:10px;align-items:center;margin:8px 0}
   <main id="stage"><p id="msg">Loading…</p></main>
   <footer><button id="no">No</button><button id="undo" disabled>Undo</button><button id="yes">Yes</button></footer>
 </div>
+<div id="zoom" role="dialog" aria-label="Zoomed photo" hidden><img alt=""><button id="unzoom">Close</button></div>
 <dialog id="setup">
   <h2>Settings</h2>
   <label class="row"><input type="checkbox" id="landscape"> Landscape photos only (suits the Carver)</label>
@@ -221,8 +226,8 @@ function pool() {
   return photos.filter(p => !answered(p.key) && !waiting.has(p.key) && !p.bad &&
     (!f || (f[0] === "y" ? p.folder.startsWith(f.slice(2)) : p.folder === f.slice(2))));
 }
-async function thumb(p) {
-  const r = await dbx("content", "get_thumbnail_v2", {resource: {".tag": "path", path: p.id}, format: "jpeg", size: "w1024h768", mode: "fitone_bestfit"});
+async function thumb(p, size = "w1024h768") {
+  const r = await dbx("content", "get_thumbnail_v2", {resource: {".tag": "path", path: p.id}, format: "jpeg", size, mode: "fitone_bestfit"});
   const img = new Image();
   img.src = URL.createObjectURL(await r.blob());
   await img.decode();
@@ -268,16 +273,77 @@ function card(p) {
   a.textContent = p.folder || "Unfiled"; b.textContent = (p.size / 1e6).toFixed(1) + " MB";
   p.img.alt = `Photo from ${p.folder}`;
   cap.append(a, b); c.append(p.img, cap);
-  let x0 = null, dx = 0;
-  c.onpointerdown = e => { x0 = e.clientX; c.setPointerCapture(e.pointerId); c.style.transition = "none"; };
-  c.onpointermove = e => { if (x0 !== null) { dx = e.clientX - x0; tilt(c, dx); } };
+  let x0 = null, dx = 0, lastTap = 0;
+  const down = new Map();
+  c.onpointerdown = e => {
+    down.set(e.pointerId, e);
+    if (down.size === 2) { x0 = null; dx = 0; c.style.transition = "none"; tilt(c, 0); const two = [...down.values()]; down.clear(); return zoomOpen(p, two); }
+    x0 = e.clientX; c.setPointerCapture(e.pointerId); c.style.transition = "none";
+  };
+  c.onpointermove = e => { if (down.has(e.pointerId)) down.set(e.pointerId, e); if (x0 !== null) { dx = e.clientX - x0; tilt(c, dx); } };
   c.onpointerup = c.onpointercancel = e => {
+    down.delete(e.pointerId);
     if (x0 === null) return;
     x0 = null;
+    if (e.type === "pointerup" && Math.abs(dx) < 8) {
+      if (e.timeStamp - lastTap < 350) { lastTap = 0; zoomOpen(p, []); zoomAt(2.5, e.clientX, e.clientY); return; }
+      lastTap = e.timeStamp;
+    }
     if (e.type === "pointerup" && Math.abs(dx) > Math.min(110, innerWidth * .25)) return choose(dx > 0 ? "yes" : "no");
     c.style.transition = "transform .2s"; tilt(c, 0); dx = 0;
   };
   return c;
+}
+/* Zoom: pinch or double-tap a photo. Pinch back out, double-tap or Close to return. */
+const Z = {s: 1, x: 0, y: 0, pts: new Map(), tap: 0, moved: 0, p: null, sharp: null};
+function zoomDraw() {
+  const v = $("zoom"), img = v.querySelector("img"), w = v.clientWidth, h = v.clientHeight;
+  const fit = Math.min(w / (img.naturalWidth || w), h / (img.naturalHeight || h));
+  const mx = Math.max(0, (img.naturalWidth * fit * Z.s - w) / 2), my = Math.max(0, (img.naturalHeight * fit * Z.s - h) / 2);
+  Z.x = Math.max(-mx, Math.min(mx, Z.x)); Z.y = Math.max(-my, Math.min(my, Z.y));
+  img.style.transform = `translate(${Z.x}px,${Z.y}px) scale(${Z.s})`;
+}
+function zoomAt(s, px, py) {
+  s = Math.max(1, Math.min(8, s));
+  const cx = px - innerWidth / 2, cy = py - innerHeight / 2, k = s / Z.s;
+  Z.x = cx - (cx - Z.x) * k; Z.y = cy - (cy - Z.y) * k; Z.s = s;
+  zoomDraw();
+}
+function zoomOpen(p, pointers) {
+  const v = $("zoom"), img = v.querySelector("img");
+  Object.assign(Z, {s: 1, x: 0, y: 0, tap: 0, moved: 0, p});
+  Z.pts.clear();
+  img.src = p.img.src; img.alt = p.img.alt; v.hidden = false;
+  for (const e of pointers) { Z.pts.set(e.pointerId, {x: e.clientX, y: e.clientY}); try { v.setPointerCapture(e.pointerId); } catch {} }
+  zoomDraw();
+  thumb(p, "w2048h1536").then(big => {
+    if (Z.p !== p) return URL.revokeObjectURL(big.src);
+    Z.sharp = big.src; img.onload = zoomDraw; img.src = big.src;
+  }).catch(() => {});
+}
+function zoomClose() {
+  $("zoom").hidden = true; Z.p = null; Z.pts.clear();
+  if (Z.sharp) { URL.revokeObjectURL(Z.sharp); Z.sharp = null; }
+}
+{
+  const v = $("zoom"), mid = a => a.length > 1 ? {x: (a[0].x + a[1].x) / 2, y: (a[0].y + a[1].y) / 2, d: Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y)} : {...a[0], d: 0};
+  v.onpointerdown = e => { if (e.target.id === "unzoom") return; v.setPointerCapture(e.pointerId); if (!Z.pts.size) Z.moved = 0; Z.pts.set(e.pointerId, {x: e.clientX, y: e.clientY}); };
+  v.onpointermove = e => {
+    if (!Z.pts.has(e.pointerId)) return;
+    const a = mid([...Z.pts.values()]);
+    Z.pts.set(e.pointerId, {x: e.clientX, y: e.clientY});
+    const b = mid([...Z.pts.values()]);
+    Z.x += b.x - a.x; Z.y += b.y - a.y; Z.moved += Math.hypot(b.x - a.x, b.y - a.y) + Math.abs(b.d - a.d);
+    a.d && b.d ? zoomAt(Z.s * b.d / a.d, b.x, b.y) : zoomDraw();
+  };
+  v.onpointerup = v.onpointercancel = e => {
+    if (!Z.pts.delete(e.pointerId) || Z.pts.size) return;
+    if (Z.s < 1.05 && Z.moved > 8) return zoomClose();
+    if (e.type === "pointerup" && Z.moved < 8) { if (e.timeStamp - Z.tap < 350) return zoomClose(); Z.tap = e.timeStamp; } else Z.tap = 0;
+  };
+  v.addEventListener("wheel", e => { e.preventDefault(); zoomAt(Z.s * Math.exp(-e.deltaY / 400), e.clientX, e.clientY); }, {passive: false});
+  $("unzoom").onclick = zoomClose;
+  addEventListener("resize", () => { if (Z.p) zoomDraw(); });
 }
 function tilt(c, dx) {
   c.style.transform = `translateX(${dx}px) rotate(${dx / 28}deg)`;
@@ -389,6 +455,7 @@ $("landscape").onchange = e => { mem.set("landscape", e.target.checked); restart
 $("filter").onchange = e => { mem.set("filter", e.target.value); restart(); };
 $("yes").onclick = () => choose("yes"); $("no").onclick = () => choose("no"); $("undo").onclick = undo;
 addEventListener("keydown", e => {
+  if (Z.p) { if (e.key === "Escape") zoomClose(); return; }
   if ($("setup").open || e.target.tagName === "SELECT") return;
   if (e.key === "ArrowRight") choose("yes"); else if (e.key === "ArrowLeft") choose("no"); else if (e.key === "Backspace") undo();
 });
