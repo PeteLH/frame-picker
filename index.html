@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <title>Frame Picker</title>
 <meta name="theme-color" content="#23302e">
 <meta name="robots" content="noindex">
@@ -12,11 +12,11 @@
 <style>
 :root{--wall:#23302e;--wall2:#2d3d3a;--mat:#f1efe8;--edge:#dcd8cc;--ink:#f1efe8;--dim:#a9b8b3;--yes:#7fd1a0;--no:#e98f7c}
 *{box-sizing:border-box}
-html,body{margin:0;height:100%;background:var(--wall);color:var(--ink);font:16px/1.4 system-ui,sans-serif;overscroll-behavior:none}
+html,body{margin:0;height:100%;background:var(--wall);color:var(--ink);font:16px/1.4 system-ui,sans-serif;overscroll-behavior:none;touch-action:pan-y}
 button,select,input{font:inherit;color:inherit}
 button{cursor:pointer}
 :focus-visible{outline:3px solid var(--yes);outline-offset:2px}
-#app{height:100dvh;display:grid;grid-template-rows:auto auto 1fr auto;padding:max(10px,env(safe-area-inset-top)) 14px max(14px,env(safe-area-inset-bottom));max-width:760px;margin:auto}
+#app{height:min(100dvh,var(--h,100dvh));display:grid;grid-template-rows:auto auto 1fr auto;padding:max(10px,env(safe-area-inset-top)) 14px calc(14px + env(safe-area-inset-bottom));max-width:760px;margin:auto}
 header{display:flex;gap:8px;align-items:center}
 select{flex:1;min-width:0;background:var(--wall2);border:0;border-radius:10px;padding:11px 12px}
 .icon{background:var(--wall2);border:0;border-radius:10px;min-width:46px;height:46px}
@@ -77,6 +77,17 @@ label.row{display:flex;gap:10px;align-items:center;margin:8px 0}
   <p><button class="plain" id="close">Close</button></p>
 </dialog>
 <script>
+// Some Android phones report a taller screen than the installed app really gets, which pushed the buttons off the bottom.
+// So use the smallest height the browser gives.
+function fit() {
+  const v = window.visualViewport, sizes = [innerHeight, document.documentElement.clientHeight];
+  if (v) sizes.push(v.height * v.scale);
+  document.documentElement.style.setProperty("--h", Math.floor(Math.min(...sizes.filter(n => n > 200))) + "px");
+}
+fit();
+for (const e of ["resize", "orientationchange", "pageshow"]) addEventListener(e, () => { fit(); setTimeout(fit, 400); });
+if (window.visualViewport) visualViewport.addEventListener("resize", fit);
+
 "use strict";
 // Not secret: these only identify the app. Fill in to skip typing them on each device.
 const DROPBOX_APP_KEY = "6hvqfcxw2cbjao0", GOOGLE_CLIENT_ID = "536537876203-uoi25omtb891ns3b7hn43nhb19k5i42c.apps.googleusercontent.com";
