@@ -16,7 +16,7 @@ html,body{margin:0;height:100%;background:var(--wall);color:var(--ink);font:16px
 button,select,input{font:inherit;color:inherit}
 button{cursor:pointer}
 :focus-visible{outline:3px solid var(--yes);outline-offset:2px}
-#app{height:min(100dvh,var(--h,100dvh));display:grid;grid-template-rows:auto auto 1fr auto;padding:max(10px,env(safe-area-inset-top)) 14px calc(14px + env(safe-area-inset-bottom));max-width:760px;margin:auto}
+#app{height:min(100dvh,var(--h,100dvh));display:grid;grid-template-rows:auto auto 1fr auto;padding:max(10px,env(safe-area-inset-top)) 14px calc(14px + env(safe-area-inset-bottom));width:min(760px,var(--w,100%));margin:0 max(0px,(var(--w,100%) - 760px)/2)}
 header{display:flex;gap:8px;align-items:center}
 select{flex:1;min-width:0;background:var(--wall2);border:0;border-radius:10px;padding:11px 12px}
 .icon{background:var(--wall2);border:0;border-radius:10px;min-width:46px;height:46px}
@@ -77,12 +77,15 @@ label.row{display:flex;gap:10px;align-items:center;margin:8px 0}
   <p><button class="plain" id="close">Close</button></p>
 </dialog>
 <script>
-// Some Android phones report a taller screen than the installed app really gets, which pushed the buttons off the bottom.
-// So use the smallest height the browser gives.
+// Some Android phones report a bigger screen than the installed app really gets, which pushed the buttons off the bottom.
+// So use the smallest size the browser gives.
 function fit() {
   const v = window.visualViewport, sizes = [innerHeight, document.documentElement.clientHeight];
   if (v) sizes.push(v.height * v.scale);
   document.documentElement.style.setProperty("--h", Math.floor(Math.min(...sizes.filter(n => n > 200))) + "px");
+  const wide = [innerWidth, document.documentElement.clientWidth];
+  if (v) wide.push(v.width * v.scale);
+  document.documentElement.style.setProperty("--w", Math.floor(Math.min(...wide.filter(n => n > 200))) + "px");
 }
 fit();
 for (const e of ["resize", "orientationchange", "pageshow"]) addEventListener(e, () => { fit(); setTimeout(fit, 400); });
@@ -397,59 +400,90 @@ function connectGoogle() {
 const gToken = () => { const t = mem.get("google"); return t && Date.now() < t.until ? t.access : null; };
 async function g(path, body, extra = {}) {
   const r = await fetch("https://photoslibrary.googleapis.com/v1/" + path, {
-    method: "POST", headers: {Authorization: "Bearer " + gToken(), ...extra}, body});
+    method: "POST", headers: {Authorization: "Bearer " + gToken(), ...extra}, body, signal: AbortSignal.timeout(45000)});
   if (r.ok) return r;
   if (r.status === 401) mem.set("google", null);
   const e = Error((await r.text()).slice(0, 300)); e.status = r.status; throw e;
 }
 const gj = (path, o) => g(path, JSON.stringify(o), {"Content-Type": "application/json"}).then(r => r.json());
 async function passOn(link, type) {
-  const j = await (await fetch(HELPER, {method: "POST", body: JSON.stringify({link, type, token: gToken()})})).json();
+  const j = await (await fetch(HELPER, {method: "POST", body: JSON.stringify({link, type, token: gToken()}), signal: AbortSignal.timeout(120000)})).json();
   if (j.upload) return j.upload;
   if (j.status === 401) mem.set("google", null);
   const e = Error(j.error || "The helper didn't answer properly"); e.status = j.status; throw e;
 }
 const toSend = () => Object.entries(book.answers).filter(([, v]) => v.a === "yes" && !v.m);
 const toRemove = () => Object.entries(book.answers).filter(([, v]) => v.a !== "yes" && v.m);
-let sending = false;
+const TYPES = {png: "image/png", gif: "image/gif", bmp: "image/bmp", webp: "image/webp", heic: "image/heic", heif: "image/heif", tif: "image/tiff", tiff: "image/tiff"};
+const LANES = 4, fails = new Map();
+let sending = false, awake = null, sendTimer;
+async function stayAwake(on) {
+  try {
+    if (on && !awake && navigator.wakeLock && !document.hidden) { awake = await navigator.wakeLock.request("screen"); awake.addEventListener("release", () => awake = null); if (!sending) awake?.release(); }
+    else if (!on && awake) await awake.release();
+  } catch {}
+}
 async function send() {
   if (sending || !gToken()) return status();
-  sending = true;
+  sending = true; status();
+  const taken = new Set();
+  let stop = null, drops = 0, adding = Promise.resolve();
+  // Photos upload a few at a time, but Google wants them added to the album one by one.
+  const add = (k, name, uploadToken) => adding = adding.catch(() => {}).then(async () => {
+    if (book.answers[k].a !== "yes") return;
+    const res = (await gj("mediaItems:batchCreate", {albumId: book.album, newMediaItems: [{simpleMediaItem: {fileName: name, uploadToken}}]})).newMediaItemResults[0];
+    const now = book.answers[k];
+    if (res.mediaItem?.id) now.m = res.mediaItem.id; else now.err = res.status?.message || "refused";
+    gBlocked = ""; drops = 0; save(); status();
+  });
+  const lane = async () => {
+    let job;
+    while (!stop && gToken() && (job = toSend().find(([k, v]) => !v.err && !taken.has(k) && Date.now() - v.t >= UNDO_MS))) {
+      const [k, v] = job;
+      taken.add(k);
+      try {
+        const link = (await (await dbx("api", "get_temporary_link", {path: v.id})).json()).link;
+        if (book.answers[k].a !== "yes") continue;
+        await add(k, v.n, await passOn(link, TYPES[v.n.split(".").pop().toLowerCase()] || "image/jpeg"));
+      } catch (e) {
+        if (e.status === 409) { book.answers[k].err = "missing from Dropbox"; save(); continue; }
+        if ([400, 500, 502].includes(e.status)) { // trouble with this one photo: carry on, and give up on it after three goes
+          fails.set(k, (fails.get(k) || 0) + 1);
+          if (fails.get(k) > 2) { book.answers[k].err = e.message.slice(0, 90); save(); }
+          continue;
+        }
+        // A dropped connection (Wi-Fi to 4G, say) usually comes straight back, so try again quietly before saying anything.
+        if ((e instanceof TypeError || e.name === "TimeoutError") && drops++ < 12) { await new Promise(f => setTimeout(f, 4000)); taken.delete(k); continue; }
+        stop ||= e;
+      }
+    }
+  };
   try {
     for (const [k, v] of toRemove()) {
       await gj(`albums/${book.album}:batchRemoveMediaItems`, {mediaItemIds: [v.m]});
-      delete v.m; v.t = Date.now(); save();
+      const now = book.answers[k]; delete now.m; now.t = Date.now(); save();
     }
-    let job;
-    while (gToken() && (job = toSend().find(([, v]) => !v.err && Date.now() - v.t >= UNDO_MS))) {
-      const [k, v] = job;
-      status();
-      let link;
-      try { link = (await (await dbx("api", "get_temporary_link", {path: v.id})).json()).link; }
-      catch (e) { if (e.status === 409) { v.err = "missing from Dropbox"; save(); continue; } throw e; }
-      if (book.answers[k].a !== "yes") continue;
-      const type = {png: "image/png", gif: "image/gif", bmp: "image/bmp", webp: "image/webp", heic: "image/heic", heif: "image/heif", tif: "image/tiff", tiff: "image/tiff"}[v.n.split(".").pop().toLowerCase()] || "image/jpeg";
-      const token = await passOn(link, type);
+    if (toSend().some(([, v]) => !v.err && Date.now() - v.t >= UNDO_MS)) {
+      stayAwake(true);
       if (!book.album) { book.album = (await gj("albums", {album: {title: ALBUM}})).id; save(); }
-      const res = (await gj("mediaItems:batchCreate", {albumId: book.album, newMediaItems: [{simpleMediaItem: {fileName: v.n, uploadToken: token}}]})).newMediaItemResults[0];
-      const now = book.answers[k];
-      if (res.mediaItem?.id) now.m = res.mediaItem.id; else now.err = res.status?.message || "refused";
-      gBlocked = ""; save();
+      await Promise.all(Array.from({length: LANES}, lane));
     }
-  } catch (e) {
-    gBlocked = e instanceof TypeError ? (navigator.onLine ? "The upload helper couldn't be reached." : "You're offline.") :
-      e.status === 401 ? "" : e.status === 403 ? "Google refused. Check the Photos Library API is switched on." : "Sending failed: " + e.message.slice(0, 90);
-  } finally { sending = false; }
-  status();
-  const soon = toSend().filter(([, v]) => !v.err);
-  if (soon.length && gToken()) setTimeout(send, gBlocked ? 60000 : UNDO_MS);
+  } catch (e) { stop ||= e; }
+  if (stop) gBlocked = stop instanceof TypeError ? (navigator.onLine ? "The upload helper couldn't be reached." : "You're offline.") :
+    stop.status === 401 ? "" : stop.status === 403 ? "Google refused. Check the Photos Library API is switched on." :
+    stop.name === "TimeoutError" ? "That took too long." : "Sending failed: " + stop.message.slice(0, 90);
+  sending = false;
+  stayAwake(false); status();
+  if ((toRemove().length || toSend().some(([, v]) => !v.err)) && gToken()) { clearTimeout(sendTimer); sendTimer = setTimeout(send, gBlocked ? 30000 : UNDO_MS); }
 }
+// Phones pause a page that isn't on screen, so pick up again as soon as it's back.
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { if (sending) stayAwake(true); else { gBlocked = ""; send(); } } });
 
 /* ---------- Status and settings ---------- */
 function status() {
   const all = Object.values(book.answers), done = all.filter(v => v.a === "yes" && v.m).length, wait = toSend().filter(([, v]) => !v.err).length, bad = toSend().length - wait;
-  let t = `${done} on the frame`;
-  if (wait) t += `, ${wait} waiting`;
+  let t = `${done} in the album`;
+  if (wait) t += sending ? `, sending ${wait}. Keep this open` : `, ${wait} waiting`;
   if (bad) t += `, ${bad} couldn't be sent`;
   if (gBlocked && wait) t += ". " + gBlocked;
   $("status").textContent = t;
