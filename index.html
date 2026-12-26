@@ -21,6 +21,7 @@ header{display:flex;gap:8px;align-items:center}
 select{flex:1;min-width:0;background:var(--wall2);border:0;border-radius:10px;padding:11px 12px}
 .icon{background:var(--wall2);border:0;border-radius:10px;min-width:46px;height:46px}
 #bar{padding:10px 2px 12px;display:grid;grid-template-columns:1fr auto;gap:0 12px;align-items:center}
+#count,#track,#status{grid-column:1;min-width:0}
 #count{font-size:16px;font-weight:600;font-variant-numeric:tabular-nums}
 #status{font-size:14px;color:var(--dim);min-height:20px;font-variant-numeric:tabular-nums}
 #bar.warn #status{color:#f3c98b}
@@ -523,7 +524,7 @@ function status() {
   else if (gBlocked) { t = "Paused. " + gBlocked; warn = true; ask("Try again", () => { gBlocked = ""; send(); }); }
   else t = `${photos(wait)} about to be added.`;
   if (bad) t += ` ${photos(bad)} couldn't be added.`;
-  $("count").textContent = total ? `${n(done)} of ${n(total)} added to the album` : "Nothing in the album yet";
+  $("count").textContent = total ? `${n(done)} of ${n(total)} in the album` : "Nothing in the album yet";
   if ($("status").textContent !== t) $("status").textContent = t;
   $("fill").style.width = (total ? done / total * 100 : 0) + "%";
   $("track").setAttribute("aria-valuemax", total); $("track").setAttribute("aria-valuenow", done);
