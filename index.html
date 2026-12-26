@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Frame Picker</title>
+<meta name="theme-color" content="#23302e">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg">
+<style>
+:root{--wall:#23302e;--wall2:#2d3d3a;--mat:#f1efe8;--edge:#dcd8cc;--ink:#f1efe8;--dim:#a9b8b3;--yes:#7fd1a0;--no:#e98f7c}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--wall);color:var(--ink);font:16px/1.4 system-ui,sans-serif;overscroll-behavior:none}
+button,select,input{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid var(--yes);outline-offset:2px}
+#app{height:100dvh;display:grid;grid-template-rows:auto auto 1fr auto;padding:max(10px,env(safe-area-inset-top)) 14px max(14px,env(safe-area-inset-bottom));max-width:760px;margin:auto}
+header{display:flex;gap:8px;align-items:center}
+select{flex:1;min-width:0;background:var(--wall2);border:0;border-radius:10px;padding:11px 12px}
+.icon{background:var(--wall2);border:0;border-radius:10px;min-width:46px;height:46px}
+#bar{min-height:38px;padding:8px 2px;font-size:14px;color:var(--dim);display:flex;gap:10px;align-items:center;justify-content:space-between}
+#bar button{background:var(--yes);color:#12302a;border:0;border-radius:8px;padding:6px 12px;font-weight:600;white-space:nowrap}
+#stage{position:relative;min-height:0;display:grid;place-items:center;touch-action:none}
+.card{position:absolute;max-width:100%;max-height:100%;background:var(--mat);padding:14px;box-shadow:0 0 0 1px var(--edge) inset,0 0 0 5px #fff inset,0 14px 30px #0006;border-radius:3px;display:flex;flex-direction:column;user-select:none;touch-action:none;will-change:transform}
+.card img{display:block;max-width:100%;min-height:0;flex:0 1 auto;object-fit:contain;max-height:calc(100% - 44px);pointer-events:none}
+.card p{margin:10px 0 0;color:#38433f;font-size:14px;display:flex;gap:10px;justify-content:space-between}
+.card p span:last-child{color:#6d7772;white-space:nowrap}
+.card::after{content:attr(data-say);position:absolute;top:26px;left:26px;font-weight:700;font-size:22px;padding:4px 14px;border-radius:8px;background:var(--tone,transparent);color:#1b2624;opacity:var(--say,0)}
+#msg{text-align:center;color:var(--dim);max-width:30ch}
+footer{display:grid;grid-template-columns:1fr auto 1fr;gap:12px;padding-top:14px}
+footer button{border:0;border-radius:14px;height:62px;font-weight:700;font-size:18px;color:#1b2624}
+#no{background:var(--no)}#yes{background:var(--yes)}
+#undo{background:var(--wall2);color:var(--ink);padding:0 20px;font-size:16px;font-weight:500}
+button:disabled{opacity:.4;cursor:default}
+dialog{border:0;border-radius:16px;background:var(--wall2);color:var(--ink);width:min(560px,94vw);max-height:92dvh;padding:20px}
+dialog::backdrop{background:#000a}
+dialog h2{margin:0 0 6px;font-size:20px}dialog h3{margin:22px 0 6px;font-size:16px}
+dialog input[type=text]{width:100%;background:var(--wall);border:1px solid #4a5c58;border-radius:8px;padding:10px;margin:4px 0 8px}
+dialog button{background:var(--yes);color:#12302a;border:0;border-radius:10px;padding:10px 16px;font-weight:600}
+dialog button.plain{background:var(--wall);color:var(--ink)}
+code{background:var(--wall);padding:3px 7px;border-radius:6px;word-break:break-all;user-select:all}
+label.row{display:flex;gap:10px;align-items:center;margin:8px 0}
+.state{color:var(--dim);font-size:14px;margin:6px 0}
+@media (prefers-reduced-motion:reduce){.card{transition:none!important}}
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <select id="filter" aria-label="Which photos to show"><option value="">Everything</option></select>
+    <button class="icon" id="settings" aria-label="Settings">⚙</button>
+  </header>
+  <div id="bar"><span id="status" role="status"></span><button id="fix" hidden></button></div>
+  <main id="stage"><p id="msg">Loading…</p></main>
+  <footer><button id="no">No</button><button id="undo" disabled>Undo</button><button id="yes">Yes</button></footer>
+</div>
+<dialog id="setup">
+  <h2>Settings</h2>
+  <label class="row"><input type="checkbox" id="landscape"> Landscape photos only (suits the Carver)</label>
+  <h3>Dropbox</h3>
+  <p class="state" id="dbxState"></p>
+  <label>App key<input type="text" id="dbxKey" autocomplete="off" spellcheck="false"></label>
+  <button id="dbxGo">Connect Dropbox</button>
+  <h3>Google Photos</h3>
+  <p class="state" id="gState"></p>
+  <label>Client ID<input type="text" id="gId" autocomplete="off" spellcheck="false"></label>
+  <button id="gGo">Connect Google</button>
+  <h3>Address to register with both</h3>
+  <p><code id="addr"></code></p>
+  <p><button class="plain" id="close">Close</button></p>
+</dialog>
+<script>
+"use strict";
+// Not secret: these only identify the app. Fill in to skip typing them on each device.
+const DROPBOX_APP_KEY = "", GOOGLE_CLIENT_ID = "";
+const ROOT = "/MyStuff/Photos SORTED", ANSWERS = "/Apps/Frame Picker/answers.json", ALBUM = "Frame";
+const SKIP = ["whatsapp - check", "no date - check"];
+const IMG = /\.(jpe?g|png|gif|bmp|webp|heic|heif|tiff?)$/i;
+const UNDO_MS = 8000;
+const HERE = location.origin + location.pathname;
+const SCOPE = "https://www.googleapis.com/auth/photoslibrary.appendonly https://www.googleapis.com/auth/photoslibrary.edit.appcreateddata";
+const $ = id => document.getElementById(id);
+const mem = {
+  get: k => { try { return JSON.parse(localStorage.getItem("fp_" + k)); } catch { return null; } },
+  set: (k, v) => { try { v === null ? localStorage.removeItem("fp_" + k) : localStorage.setItem("fp_" + k, JSON.stringify(v)); } catch {} }
+};
+let photos = [], deck = [], shown = null, history = [], busy = false, gBlocked = "", filling = false, epoch = 0;
+// answers: key -> {a:"yes"|"no"|"none", t:time, id:dropbox id, n:name, m:google media id}
+let book = mem.get("book") || {album: null, answers: {}};
+
+/* ---------- Dropbox ---------- */
+const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const rand = () => b64(crypto.getRandomValues(new Uint8Array(48)));
+const dbxKey = () => mem.get("dbxKey") || DROPBOX_APP_KEY, gId = () => mem.get("gId") || GOOGLE_CLIENT_ID;
+
+async function connectDropbox() {
+  const verifier = rand(), state = rand();
+  mem.set("pkce", {verifier, state});
+  const challenge = b64(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
+  location.href = "https://www.dropbox.com/oauth2/authorize?" + new URLSearchParams({
+    client_id: dbxKey(), response_type: "code", code_challenge: challenge, code_challenge_method: "S256",
+    token_access_type: "offline", redirect_uri: HERE, state});
+}
+async function dbxTokenCall(params) {
+  const r = await fetch("https://api.dropboxapi.com/oauth2/token", {method: "POST", body: new URLSearchParams({client_id: dbxKey(), ...params})});
+  if (!r.ok) {
+    if (r.status === 400 || r.status === 401) mem.set("dbx", null);
+    throw Error("Dropbox sign-in failed");
+  }
+  const j = await r.json(), old = mem.get("dbx") || {};
+  mem.set("dbx", {access: j.access_token, refresh: j.refresh_token || old.refresh, until: Date.now() + (j.expires_in - 120) * 1000});
+}
+let refreshing = null;
+async function dbxToken() {
+  const t = mem.get("dbx");
+  if (!t) throw Error("Dropbox isn't connected");
+  if (Date.now() < t.until) return t.access;
+  refreshing ||= dbxTokenCall({grant_type: "refresh_token", refresh_token: t.refresh}).finally(() => refreshing = null);
+  await refreshing;
+  return mem.get("dbx").access;
+}
+const headerSafe = o => JSON.stringify(o).replace(/[\u007f-\uffff]/g, c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+async function dbx(host, path, arg, body) {
+  for (let tries = 0; ; tries++) {
+    const h = {Authorization: "Bearer " + await dbxToken()};
+    const o = {method: "POST", headers: h};
+    if (host === "api") { h["Content-Type"] = "application/json"; o.body = JSON.stringify(arg); }
+    else { h["Dropbox-API-Arg"] = headerSafe(arg); if (body !== undefined) { h["Content-Type"] = "application/octet-stream"; o.body = body; } }
+    const r = await fetch(`https://${host}.dropboxapi.com/2/files/${path}`, o);
+    if (r.ok) return r;
+    if (r.status === 429 && tries < 4) { await new Promise(f => setTimeout(f, 1000 * (Number(r.headers.get("Retry-After")) || 2 ** tries))); continue; }
+    const e = Error((await r.text()).slice(0, 200)); e.status = r.status; throw e;
+  }
+}
+
+/* The photo list is big, so it's kept on the device and only changes are fetched. */
+const idb = () => new Promise((ok, bad) => {
+  const q = indexedDB.open("frame-picker", 1);
+  q.onupgradeneeded = () => q.result.createObjectStore("kv");
+  q.onsuccess = () => ok(q.result); q.onerror = () => bad(q.error);
+});
+async function kv(mode, fn) {
+  const db = await idb();
+  return new Promise((ok, bad) => { const q = fn(db.transaction("kv", mode).objectStore("kv")); q.onsuccess = () => ok(q.result); q.onerror = () => bad(q.error); });
+}
+async function loadPhotos() {
+  let saved = null;
+  try { saved = await kv("readonly", s => s.get("list")); } catch {}
+  const map = new Map((saved?.items || []).map(p => [p.path, p]));
+  if (map.size) { setPhotos(map); fill(); }
+  let cursor = saved?.cursor, more = true;
+  while (more) {
+    let j;
+    try {
+      j = await (cursor ? dbx("api", "list_folder/continue", {cursor}) : dbx("api", "list_folder", {path: ROOT, recursive: true, limit: 2000})).then(r => r.json());
+    } catch (e) {
+      if (cursor && e.status === 409) { cursor = null; map.clear(); continue; }
+      throw e;
+    }
+    for (const e of j.entries) {
+      if (e[".tag"] === "deleted") { for (const k of [...map.keys()]) if (k === e.path_lower || k.startsWith(e.path_lower + "/")) map.delete(k); continue; }
+      if (e[".tag"] !== "file" || !IMG.test(e.name)) continue;
+      const parts = e.path_display.split("/"), folder = parts.length > 4 ? parts[3] : "";
+      if (SKIP.includes(folder.toLowerCase())) continue;
+      map.set(e.path_lower, {id: e.id, path: e.path_lower, name: e.name, folder, key: e.content_hash.slice(0, 24), size: e.size});
+    }
+    cursor = j.cursor; more = j.has_more;
+    if (!deck.length && !shown) $("msg").textContent = `Finding your photos… ${map.size.toLocaleString()}`;
+  }
+  setPhotos(map);
+  try { await kv("readwrite", s => s.put({cursor, items: photos}, "list")); } catch {}
+}
+function setPhotos(map) {
+  photos = [...map.values()];
+  const folders = [...new Set(photos.map(p => p.folder).filter(Boolean))].sort();
+  const years = [...new Set(folders.map(f => f.slice(0, 4)).filter(y => /^\d{4}$/.test(y)))];
+  const want = mem.get("filter") || "", sel = $("filter");
+  sel.replaceChildren(new Option("Everything", ""));
+  for (const y of years) {
+    sel.add(new Option(`${y} – all`, "y:" + y));
+    for (const f of folders) if (f.startsWith(y) && f !== y) sel.add(new Option("   " + f, "f:" + f));
+  }
+  sel.value = want;
+  if (sel.selectedIndex < 0) sel.value = "";
+}
+
+/* ---------- Answers, shared between devices through one small Dropbox file ---------- */
+function merge(other) {
+  if (!other) return;
+  book.album = other.album || book.album;
+  for (const [k, v] of Object.entries(other.answers || {})) {
+    const mine = book.answers[k];
+    if (!mine || v.t > mine.t || (v.t === mine.t && v.m && !mine.m)) book.answers[k] = v;
+  }
+}
+async function pull() {
+  try { const r = await dbx("content", "download", {path: ANSWERS}); merge(await r.json()); }
+  catch (e) { if (e.status !== 409) throw e; } // 409: no file yet
+  mem.set("book", book);
+}
+let saveTimer, saving = false;
+function save() {
+  mem.set("book", book);
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(async () => {
+    if (saving) return save();
+    saving = true;
+    try { await pull(); await dbx("content", "upload", {path: ANSWERS, mode: "overwrite", mute: true}, JSON.stringify(book)); mem.set("unsaved", null); }
+    catch { mem.set("unsaved", true); }
+    finally { saving = false; }
+  }, 3000);
+}
+const answered = k => ["yes", "no"].includes(book.answers[k]?.a);
+
+/* ---------- Cards ---------- */
+function pool() {
+  const f = $("filter").value, waiting = new Set(deck.map(d => d.key));
+  if (shown) waiting.add(shown.key);
+  return photos.filter(p => !answered(p.key) && !waiting.has(p.key) && !p.bad &&
+    (!f || (f[0] === "y" ? p.folder.startsWith(f.slice(2)) : p.folder === f.slice(2))));
+}
+async function thumb(p) {
+  const r = await dbx("content", "get_thumbnail_v2", {resource: {".tag": "path", path: p.id}, format: "jpeg", size: "w1024h768", mode: "fitone_bestfit"});
+  const img = new Image();
+  img.src = URL.createObjectURL(await r.blob());
+  await img.decode();
+  return img;
+}
+async function fill() {
+  if (filling) return;
+  filling = true;
+  const mine = epoch;
+  let fails = 0;
+  try {
+    while (deck.length < 4 && mine === epoch) {
+      const from = pool();
+      if (!from.length) break;
+      const p = from[Math.floor(Math.random() * from.length)];
+      try {
+        const img = await thumb(p);
+        if (mine !== epoch) { URL.revokeObjectURL(img.src); break; }
+        if ($("landscape").checked && img.naturalWidth <= img.naturalHeight) { p.bad = true; URL.revokeObjectURL(img.src); continue; }
+        deck.push({...p, img}); fails = 0;
+        if (!shown) next();
+      } catch (e) {
+        if (e.status === 409 || e.name === "EncodingError") p.bad = true; // can't be previewed
+        else if (++fails > 2) { say("Can't reach Dropbox. Check your connection."); setTimeout(fill, 8000); break; }
+      }
+    }
+  } finally { filling = false; }
+  if (mine !== epoch) return fill();
+  if (!shown && !deck.length && photos.length && !pool().length) say("That's everything in here. Try another folder.");
+}
+function say(t) { if (!shown) { $("msg").hidden = false; $("msg").textContent = t; } }
+function next() {
+  shown = deck.shift() || null;
+  document.querySelector(".card")?.remove();
+  $("msg").hidden = !!shown;
+  if (shown) $("stage").append(card(shown)); else say("Fetching more…");
+  $("yes").disabled = $("no").disabled = !shown;
+  fill();
+}
+function card(p) {
+  const c = document.createElement("div"); c.className = "card";
+  const cap = document.createElement("p"), a = document.createElement("span"), b = document.createElement("span");
+  a.textContent = p.folder || "Unfiled"; b.textContent = (p.size / 1e6).toFixed(1) + " MB";
+  p.img.alt = `Photo from ${p.folder}`;
+  cap.append(a, b); c.append(p.img, cap);
+  let x0 = null, dx = 0;
+  c.onpointerdown = e => { x0 = e.clientX; c.setPointerCapture(e.pointerId); c.style.transition = "none"; };
+  c.onpointermove = e => { if (x0 !== null) { dx = e.clientX - x0; tilt(c, dx); } };
+  c.onpointerup = c.onpointercancel = e => {
+    if (x0 === null) return;
+    x0 = null;
+    if (e.type === "pointerup" && Math.abs(dx) > Math.min(110, innerWidth * .25)) return choose(dx > 0 ? "yes" : "no");
+    c.style.transition = "transform .2s"; tilt(c, 0); dx = 0;
+  };
+  return c;
+}
+function tilt(c, dx) {
+  c.style.transform = `translateX(${dx}px) rotate(${dx / 28}deg)`;
+  c.dataset.say = dx > 0 ? "Yes" : "No";
+  c.style.setProperty("--tone", dx > 0 ? "var(--yes)" : "var(--no)");
+  c.style.setProperty("--say", Math.min(1, Math.abs(dx) / 90));
+}
+function choose(a) {
+  if (!shown || busy) return;
+  busy = true;
+  const p = shown, c = document.querySelector(".card");
+  const prev = book.answers[p.key];
+  book.answers[p.key] = {a, t: Date.now(), id: p.id, n: p.name, ...(prev?.m && {m: prev.m})};
+  history.push(p); if (history.length > 20) URL.revokeObjectURL(history.shift().img.src);
+  $("undo").disabled = false;
+  save();
+  c.style.transition = "transform .22s ease-in"; tilt(c, (a === "yes" ? 1 : -1) * innerWidth * 1.2);
+  setTimeout(() => { busy = false; next(); status(); }, matchMedia("(prefers-reduced-motion:reduce)").matches ? 0 : 200);
+  if (a === "yes") setTimeout(send, UNDO_MS + 100);
+}
+function undo() {
+  const p = history.pop();
+  if (!p || busy) return;
+  const old = book.answers[p.key];
+  book.answers[p.key] = {a: "none", t: Date.now(), id: p.id, n: p.name, ...(old.m && {m: old.m})};
+  if (shown) deck.unshift(shown);
+  deck.unshift(p); shown = null;
+  $("undo").disabled = !history.length;
+  save(); next(); status(); send();
+}
+
+/* ---------- Google Photos ---------- */
+function connectGoogle() {
+  const state = rand(); mem.set("gStateKey", state);
+  location.href = "https://accounts.google.com/o/oauth2/v2/auth?" + new URLSearchParams({
+    client_id: gId(), redirect_uri: HERE, response_type: "token", scope: SCOPE, state, include_granted_scopes: "false"});
+}
+const gToken = () => { const t = mem.get("google"); return t && Date.now() < t.until ? t.access : null; };
+async function g(path, body, extra = {}) {
+  const r = await fetch("https://photoslibrary.googleapis.com/v1/" + path, {
+    method: "POST", headers: {Authorization: "Bearer " + gToken(), ...extra}, body});
+  if (r.ok) return r;
+  if (r.status === 401) mem.set("google", null);
+  const e = Error((await r.text()).slice(0, 300)); e.status = r.status; throw e;
+}
+const gj = (path, o) => g(path, JSON.stringify(o), {"Content-Type": "application/json"}).then(r => r.json());
+const toSend = () => Object.entries(book.answers).filter(([, v]) => v.a === "yes" && !v.m);
+const toRemove = () => Object.entries(book.answers).filter(([, v]) => v.a !== "yes" && v.m);
+let sending = false;
+async function send() {
+  if (sending || !gToken()) return status();
+  sending = true;
+  try {
+    for (const [k, v] of toRemove()) {
+      await gj(`albums/${book.album}:batchRemoveMediaItems`, {mediaItemIds: [v.m]});
+      delete v.m; v.t = Date.now(); save();
+    }
+    let job;
+    while (gToken() && (job = toSend().find(([, v]) => !v.err && Date.now() - v.t >= UNDO_MS))) {
+      const [k, v] = job;
+      status();
+      let blob;
+      try { blob = await (await dbx("content", "download", {path: v.id})).blob(); }
+      catch (e) { if (e.status === 409) { v.err = "missing from Dropbox"; save(); continue; } throw e; }
+      if (book.answers[k].a !== "yes") continue;
+      const type = {png: "image/png", gif: "image/gif", bmp: "image/bmp", webp: "image/webp", heic: "image/heic", heif: "image/heif", tif: "image/tiff", tiff: "image/tiff"}[v.n.split(".").pop().toLowerCase()] || "image/jpeg";
+      const token = await (await g("uploads", blob, {"Content-Type": "application/octet-stream", "X-Goog-Upload-Content-Type": type, "X-Goog-Upload-Protocol": "raw"})).text();
+      if (!book.album) { book.album = (await gj("albums", {album: {title: ALBUM}})).id; save(); }
+      const res = (await gj("mediaItems:batchCreate", {albumId: book.album, newMediaItems: [{simpleMediaItem: {fileName: v.n, uploadToken: token}}]})).newMediaItemResults[0];
+      const now = book.answers[k];
+      if (res.mediaItem?.id) now.m = res.mediaItem.id; else now.err = res.status?.message || "refused";
+      gBlocked = ""; save();
+    }
+  } catch (e) {
+    gBlocked = e instanceof TypeError ? (navigator.onLine ? "Google couldn't be reached from this page." : "You're offline.") :
+      e.status === 401 ? "" : e.status === 403 ? "Google refused. Check the Photos Library API is switched on." : "Sending failed: " + e.message.slice(0, 90);
+  } finally { sending = false; }
+  status();
+  const soon = toSend().filter(([, v]) => !v.err);
+  if (soon.length && gToken()) setTimeout(send, gBlocked ? 60000 : UNDO_MS);
+}
+
+/* ---------- Status and settings ---------- */
+function status() {
+  const all = Object.values(book.answers), done = all.filter(v => v.a === "yes" && v.m).length, wait = toSend().filter(([, v]) => !v.err).length, bad = toSend().length - wait;
+  let t = `${done} on the frame`;
+  if (wait) t += `, ${wait} waiting`;
+  if (bad) t += `, ${bad} couldn't be sent`;
+  if (gBlocked && wait) t += ". " + gBlocked;
+  $("status").textContent = t;
+  const fix = $("fix"); fix.hidden = true;
+  if (!mem.get("dbx")) { fix.hidden = false; fix.textContent = "Set up"; fix.onclick = openSetup; }
+  else if (!gToken()) { fix.hidden = false; fix.textContent = "Connect Google"; fix.onclick = () => gId() ? connectGoogle() : openSetup(); }
+  else if (gBlocked && wait) { fix.hidden = false; fix.textContent = "Try again"; fix.onclick = () => { gBlocked = ""; send(); }; }
+}
+function openSetup() {
+  $("dbxKey").value = dbxKey(); $("gId").value = gId(); $("addr").textContent = HERE;
+  $("dbxState").textContent = mem.get("dbx") ? "Connected." : "Not connected.";
+  $("gState").textContent = gToken() ? "Connected. Google asks you to reconnect about once an hour." : "Not connected.";
+  if (!$("setup").open) $("setup").showModal();
+}
+function restart() { epoch++; deck.forEach(d => URL.revokeObjectURL(d.img.src)); deck = []; shown = null; photos.forEach(p => delete p.bad); next(); }
+$("settings").onclick = openSetup;
+$("close").onclick = () => $("setup").close();
+$("dbxGo").onclick = () => { const v = $("dbxKey").value.trim(); if (v) { mem.set("dbxKey", v); connectDropbox(); } else $("dbxKey").focus(); };
+$("gGo").onclick = () => { const v = $("gId").value.trim(); if (v) { mem.set("gId", v); connectGoogle(); } else $("gId").focus(); };
+$("landscape").checked = !!mem.get("landscape");
+$("landscape").onchange = e => { mem.set("landscape", e.target.checked); restart(); };
+$("filter").onchange = e => { mem.set("filter", e.target.value); restart(); };
+$("yes").onclick = () => choose("yes"); $("no").onclick = () => choose("no"); $("undo").onclick = undo;
+addEventListener("keydown", e => {
+  if ($("setup").open || e.target.tagName === "SELECT") return;
+  if (e.key === "ArrowRight") choose("yes"); else if (e.key === "ArrowLeft") choose("no"); else if (e.key === "Backspace") undo();
+});
+addEventListener("online", send);
+
+(async () => {
+  $("yes").disabled = $("no").disabled = true;
+  const q = new URLSearchParams(location.search), h = new URLSearchParams(location.hash.slice(1));
+  if (location.search || location.hash) window.history.replaceState(null, "", HERE);
+  let trouble = "";
+  if (q.get("code")) {
+    const p = mem.get("pkce"); mem.set("pkce", null);
+    try {
+      if (!p || p.state !== q.get("state")) throw Error("Dropbox sign-in didn't match. Try again.");
+      await dbxTokenCall({grant_type: "authorization_code", code: q.get("code"), code_verifier: p.verifier, redirect_uri: HERE});
+    } catch (e) { trouble = e.message; }
+  }
+  if (h.get("access_token") && h.get("state") === mem.get("gStateKey"))
+    mem.set("google", {access: h.get("access_token"), until: Date.now() + (Number(h.get("expires_in")) - 120) * 1000});
+  mem.set("gStateKey", null);
+  if (h.get("error")) trouble = "Google sign-in: " + h.get("error");
+  status();
+  if (!mem.get("dbx")) { say(trouble || "Connect Dropbox to start picking."); return openSetup(); }
+  if (trouble) $("status").textContent = trouble;
+  try {
+    await pull().catch(() => {});
+    if (mem.get("unsaved")) save();
+    status(); send();
+    await loadPhotos();
+    fill();
+  } catch (e) { say(mem.get("dbx") ? "Couldn't load your photos. " + e.message : "Dropbox needs connecting again."); status(); }
+})();
+</script>
+</body>
+</html>
