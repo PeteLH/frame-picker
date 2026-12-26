@@ -16,11 +16,13 @@ html,body{margin:0;height:100%;background:var(--wall);color:var(--ink);font:16px
 button,select,input{font:inherit;color:inherit}
 button{cursor:pointer}
 :focus-visible{outline:3px solid var(--yes);outline-offset:2px}
-#app{height:min(100dvh,var(--h,100dvh));display:grid;grid-template-rows:auto auto 1fr auto;padding:max(10px,env(safe-area-inset-top)) 14px calc(14px + env(safe-area-inset-bottom));width:min(760px,var(--w,100%));margin:0 max(0px,(var(--w,100%) - 760px)/2)}
+#app{height:min(100dvh,var(--h,100dvh));display:grid;grid-template-rows:auto auto auto 1fr auto;padding:max(10px,env(safe-area-inset-top)) 14px calc(14px + env(safe-area-inset-bottom));width:min(760px,var(--w,100%));margin:0 max(0px,(var(--w,100%) - 760px)/2)}
 header{display:flex;gap:8px;align-items:center}
 select{flex:1;min-width:0;background:var(--wall2);border:0;border-radius:10px;padding:11px 12px}
 .icon{background:var(--wall2);border:0;border-radius:10px;min-width:46px;height:46px}
-#bar{padding:10px 2px 12px;display:grid;grid-template-columns:1fr auto;gap:0 12px;align-items:center}
+#left{display:flex;flex-wrap:wrap;gap:0 8px;align-items:baseline;padding:9px 2px 0;font-size:16px;font-variant-numeric:tabular-nums}
+#left b{font-weight:600}#left span{color:var(--dim);font-size:14px}
+#bar{padding:8px 2px 12px;display:grid;grid-template-columns:1fr auto;gap:0 12px;align-items:center}
 #count,#track,#status{grid-column:1;min-width:0}
 #count{font-size:16px;font-weight:600;font-variant-numeric:tabular-nums}
 #status{font-size:14px;color:var(--dim);min-height:20px;font-variant-numeric:tabular-nums}
@@ -64,6 +66,7 @@ label.row{display:flex;gap:10px;align-items:center;margin:8px 0}
     <select id="filter" aria-label="Which photos to show"><option value="">Everything</option></select>
     <button class="icon" id="settings" aria-label="Settings">⚙</button>
   </header>
+  <div id="left"></div>
   <div id="bar"><div id="count"></div><div id="track" role="progressbar" aria-label="Photos added to the album"><div id="fill"></div></div><div id="status"></div><button id="fix" hidden></button></div>
   <main id="stage"><p id="msg">Loading…</p></main>
   <footer><button id="no">No</button><button id="undo" disabled>Undo</button><button id="yes">Yes</button></footer>
@@ -158,7 +161,7 @@ async function dbx(host, path, arg, body) {
   for (let tries = 0; ; tries++) {
     const h = {Authorization: "Bearer " + await dbxToken()};
     const o = {method: "POST", headers: h, signal: path === "get_temporary_link" ? cut(30000) : AbortSignal.timeout(60000)};
-    if (host === "api") { h["Content-Type"] = "application/json"; o.body = JSON.stringify(arg); }
+    if (host === "api" || path === "get_thumbnail_batch") { h["Content-Type"] = "application/json"; o.body = JSON.stringify(arg); }
     else { h["Dropbox-API-Arg"] = headerSafe(arg); if (body !== undefined) { h["Content-Type"] = "application/octet-stream"; o.body = body; } }
     const r = await fetch(`https://${host}.dropboxapi.com/2/files/${path}`, o);
     if (r.ok) return r;
@@ -209,13 +212,32 @@ function setPhotos(map) {
   const folders = [...new Set(photos.map(p => p.folder).filter(Boolean))].sort();
   const years = [...new Set(folders.map(f => f.slice(0, 4)).filter(y => /^\d{4}$/.test(y)))];
   const want = mem.get("filter") || "", sel = $("filter");
-  sel.replaceChildren(new Option("Everything", ""));
+  const add = (name, value) => { const o = new Option(name, value); o.dataset.name = name; sel.add(o); };
+  sel.replaceChildren(); add("Everything", "");
   for (const y of years) {
-    sel.add(new Option(`${y} – all`, "y:" + y));
-    for (const f of folders) if (f.startsWith(y) && f !== y) sel.add(new Option("   " + f, "f:" + f));
+    add(`${y} – all`, "y:" + y);
+    for (const f of folders) if (f.startsWith(y) && f !== y) add("\u2003" + f, "f:" + f);
   }
   sel.value = want;
   if (sel.selectedIndex < 0) sel.value = "";
+  left();
+}
+/* How many are still to be looked at. The same photo in two folders is only asked about once, so it only counts once. */
+function left() {
+  if (!photos.length) return;
+  const all = new Map(), togo = new Map(), put = (m, g, k) => { if (!m.has(g)) m.set(g, new Set()); m.get(g).add(k); };
+  for (const p of photos) for (const g of ["", "y:" + p.folder.slice(0, 4), "f:" + p.folder]) {
+    put(all, g, p.key); if (!answered(p.key)) put(togo, g, p.key);
+  }
+  const size = (m, g) => m.get(g)?.size || 0, n = x => x.toLocaleString();
+  for (const o of $("filter").options) { const c = size(togo, o.value); o.textContent = `${o.dataset.name} (${c ? n(c) + " left" : "done"})`; }
+  const g = $("filter").value, total = size(all, g), todo = size(togo, g), seen = total - todo, pc = total ? seen / total * 100 : 0;
+  const b = document.createElement("b"), d = document.createElement("span");
+  b.textContent = todo ? `${n(todo)} left to sort` : "All sorted";
+  d.textContent = `${n(seen)} of ${n(total)} done${seen && todo ? ` (${pc < 1 ? "under 1" : Math.floor(pc)}%)` : ""}`;
+  const same = Object.values(book.answers).filter(v => v.a === "same").length;
+  if (same && !g) d.textContent += `, ${n(same)} repeat${same === 1 ? "" : "s"} skipped`;
+  $("left").replaceChildren(b, d);
 }
 
 /* ---------- Answers, shared between devices through one small Dropbox file ---------- */
@@ -230,11 +252,11 @@ function merge(other) {
 async function pull() {
   try { const r = await dbx("content", "download", {path: ANSWERS}); merge(await r.json()); }
   catch (e) { if (e.status !== 409) throw e; } // 409: no file yet
-  mem.set("book", book);
+  mem.set("book", book); left();
 }
 let saveTimer, saving = false;
 function save() {
-  mem.set("book", book);
+  mem.set("book", book); left();
   if (saveTimer) return;
   saveTimer = setTimeout(async () => {
     saveTimer = null;
@@ -245,7 +267,48 @@ function save() {
     finally { saving = false; }
   }, 3000);
 }
-const answered = k => ["yes", "no"].includes(book.answers[k]?.a);
+const answered = k => ["yes", "no", "same"].includes(book.answers[k]?.a); // same: looks identical to one already answered
+
+/* ---------- Lookalikes ----------
+   Each photo is boiled down to a 16x16 colour thumbnail. Two photos count as the same picture only if those are
+   almost identical all over, so a re-saved or resized copy matches but a different pose or scene doesn't. */
+const N = 16, sigs = new Map();
+const small = new OffscreenCanvas(N * 4, N * 4).getContext("2d", {willReadFrequently: true});
+function signature(img) {
+  const w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+  small.imageSmoothingQuality = "high"; small.drawImage(img, 0, 0, N * 4, N * 4);
+  const d = small.getImageData(0, 0, N * 4, N * 4).data, sum = new Uint32Array(N * N * 3);
+  for (let y = 0; y < N * 4; y++) for (let x = 0; x < N * 4; x++) for (let c = 0; c < 3; c++) sum[((y >> 2) * N + (x >> 2)) * 3 + c] += d[(y * N * 4 + x) * 4 + c];
+  const g = Uint8Array.from(sum, v => v / 16), mean = [0, 1, 2].map(c => g.reduce((t, v, i) => i % 3 === c ? t + v : t, 0) / (N * N));
+  return {r: w / h, s: g, plain: Math.sqrt(g.reduce((t, v, i) => t + (v - mean[i % 3]) ** 2, 0) / g.length) < 14}; // too plain or dark to judge
+}
+function alike(a, b) {
+  if (a.plain || b.plain || Math.abs(a.r / b.r - 1) > .05) return false;
+  let total = 0, big = 0;
+  for (let i = 0; i < a.s.length; i++) { const d = Math.abs(a.s[i] - b.s[i]); total += d; if (d > 20 && ++big > 8) return false; }
+  return total / a.s.length < 4;
+}
+function lookalike(p, sig) {
+  for (const [k, o] of sigs) if (k !== p.key && (["yes", "no"].includes(book.answers[k]?.a) || k === shown?.key || deck.some(d => d.key === k)) && alike(sig, o)) return k;
+}
+let sigTimer;
+function keepSigs() { sigTimer ||= setTimeout(() => { sigTimer = 0; kv("readwrite", s => s.put(sigs, "sigs")).catch(() => {}); }, 4000); }
+/* Photos answered before this existed, or on another device, need theirs working out once. */
+async function learn() {
+  try { for (const [k, v] of await kv("readonly", s => s.get("sigs")) || []) if (!sigs.has(k)) sigs.set(k, v); } catch {}
+  const todo = Object.entries(book.answers).filter(([k, v]) => ["yes", "no"].includes(v.a) && !sigs.has(k));
+  for (let i = 0; i < todo.length; i += 25) {
+    const part = todo.slice(i, i + 25);
+    try {
+      const j = await (await dbx("content", "get_thumbnail_batch", {entries: part.map(([, v]) => ({path: v.id, format: "jpeg", size: "w64h64"}))})).json();
+      await Promise.all(j.entries.map(async (e, n) => {
+        if (e[".tag"] !== "success") return;
+        sigs.set(part[n][0], signature(await createImageBitmap(new Blob([Uint8Array.from(atob(e.thumbnail), c => c.charCodeAt(0))], {type: "image/jpeg"}))));
+      }));
+      keepSigs();
+    } catch { return setTimeout(learn, 60000); }
+  }
+}
 
 /* ---------- Cards ---------- */
 function pool() {
@@ -275,6 +338,9 @@ async function fill() {
         const img = await thumb(p);
         if (mine !== epoch) { URL.revokeObjectURL(img.src); break; }
         if ($("landscape").checked && img.naturalWidth <= img.naturalHeight) { p.bad = true; URL.revokeObjectURL(img.src); continue; }
+        const sig = signature(img), twin = lookalike(p, sig);
+        if (twin) { book.answers[p.key] = {a: "same", t: Date.now(), id: p.id, n: p.name, of: twin}; save(); URL.revokeObjectURL(img.src); continue; }
+        sigs.set(p.key, sig); keepSigs();
         deck.push({...p, img}); fails = 0;
         if (!shown) next();
       } catch (e) {
@@ -544,7 +610,7 @@ $("dbxGo").onclick = () => { const v = $("dbxKey").value.trim(); if (v) { mem.se
 $("gGo").onclick = () => { const v = $("gId").value.trim(); if (v) { mem.set("gId", v); connectGoogle(); } else $("gId").focus(); };
 $("landscape").checked = !!mem.get("landscape");
 $("landscape").onchange = e => { mem.set("landscape", e.target.checked); restart(); };
-$("filter").onchange = e => { mem.set("filter", e.target.value); restart(); };
+$("filter").onchange = e => { mem.set("filter", e.target.value); left(); restart(); };
 $("yes").onclick = () => choose("yes"); $("no").onclick = () => choose("no"); $("undo").onclick = undo;
 addEventListener("keydown", e => {
   if (Z.p) { if (e.key === "Escape") zoomClose(); return; }
@@ -576,6 +642,7 @@ addEventListener("online", send);
     await pull().catch(() => {});
     if (mem.get("unsaved")) save();
     status(); send();
+    await Promise.race([learn(), new Promise(f => setTimeout(f, 6000))]); // give the lookalike check a head start
     await loadPhotos();
     fill();
   } catch (e) { say(mem.get("dbx") ? "Couldn't load your photos. " + e.message : "Dropbox needs connecting again."); status(); }
