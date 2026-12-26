@@ -80,6 +80,8 @@ label.row{display:flex;gap:10px;align-items:center;margin:8px 0}
 "use strict";
 // Not secret: these only identify the app. Fill in to skip typing them on each device.
 const DROPBOX_APP_KEY = "6hvqfcxw2cbjao0", GOOGLE_CLIENT_ID = "536537876203-uoi25omtb891ns3b7hn43nhb19k5i42c.apps.googleusercontent.com";
+// Google blocks photo uploads from web pages, so this small script passes them on (see helper/Code.gs).
+const HELPER = "https://script.google.com/macros/s/AKfycbxhrF2vkT5cC_7ZGgmqJ5HeQ_BKNz80tZ6w_4KXpKJNxxp4n-O5PuYXrXK5Q1H_WLjrsQ/exec";
 const ROOT = "/MyStuff/Photos SORTED", ANSWERS = "/Apps/Frame Picker/answers.json", ALBUM = "Frame";
 const SKIP = ["whatsapp - check", "no date - check"];
 const IMG = /\.(jpe?g|png|gif|bmp|webp|heic|heif|tiff?)$/i;
@@ -390,6 +392,12 @@ async function g(path, body, extra = {}) {
   const e = Error((await r.text()).slice(0, 300)); e.status = r.status; throw e;
 }
 const gj = (path, o) => g(path, JSON.stringify(o), {"Content-Type": "application/json"}).then(r => r.json());
+async function passOn(link, type) {
+  const j = await (await fetch(HELPER, {method: "POST", body: JSON.stringify({link, type, token: gToken()})})).json();
+  if (j.upload) return j.upload;
+  if (j.status === 401) mem.set("google", null);
+  const e = Error(j.error || "The helper didn't answer properly"); e.status = j.status; throw e;
+}
 const toSend = () => Object.entries(book.answers).filter(([, v]) => v.a === "yes" && !v.m);
 const toRemove = () => Object.entries(book.answers).filter(([, v]) => v.a !== "yes" && v.m);
 let sending = false;
@@ -405,12 +413,12 @@ async function send() {
     while (gToken() && (job = toSend().find(([, v]) => !v.err && Date.now() - v.t >= UNDO_MS))) {
       const [k, v] = job;
       status();
-      let blob;
-      try { blob = await (await dbx("content", "download", {path: v.id})).blob(); }
+      let link;
+      try { link = (await (await dbx("api", "get_temporary_link", {path: v.id})).json()).link; }
       catch (e) { if (e.status === 409) { v.err = "missing from Dropbox"; save(); continue; } throw e; }
       if (book.answers[k].a !== "yes") continue;
       const type = {png: "image/png", gif: "image/gif", bmp: "image/bmp", webp: "image/webp", heic: "image/heic", heif: "image/heif", tif: "image/tiff", tiff: "image/tiff"}[v.n.split(".").pop().toLowerCase()] || "image/jpeg";
-      const token = await (await g("uploads", blob, {"Content-Type": "application/octet-stream", "X-Goog-Upload-Content-Type": type, "X-Goog-Upload-Protocol": "raw"})).text();
+      const token = await passOn(link, type);
       if (!book.album) { book.album = (await gj("albums", {album: {title: ALBUM}})).id; save(); }
       const res = (await gj("mediaItems:batchCreate", {albumId: book.album, newMediaItems: [{simpleMediaItem: {fileName: v.n, uploadToken: token}}]})).newMediaItemResults[0];
       const now = book.answers[k];
@@ -418,7 +426,7 @@ async function send() {
       gBlocked = ""; save();
     }
   } catch (e) {
-    gBlocked = e instanceof TypeError ? (navigator.onLine ? "Google couldn't be reached from this page." : "You're offline.") :
+    gBlocked = e instanceof TypeError ? (navigator.onLine ? "The upload helper couldn't be reached." : "You're offline.") :
       e.status === 401 ? "" : e.status === 403 ? "Google refused. Check the Photos Library API is switched on." : "Sending failed: " + e.message.slice(0, 90);
   } finally { sending = false; }
   status();
